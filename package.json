@@ -2,11 +2,12 @@
   "name": "basebble",
   "author": "Nick",
   "version": "0.1.0",
-  "description": "A touch-first baseball scorekeeping watch app for Repebble core devices.",
+  "description": "A touch-first baseball scorekeeper for tracking inning-by-inning games on Repebble core watches.",
   "keywords": [
     "pebble-app",
     "baseball",
-    "scorekeeper"
+    "scorekeeper",
+    "sports"
   ],
   "private": true,
   "scripts": {
@@ -31,7 +32,14 @@
       "Payload": 1
     },
     "resources": {
-      "media": []
+      "media": [
+        {
+          "name": "APP_ICON",
+          "type": "bitmap",
+          "file": "basebble-menu-icon.png",
+          "menuIcon": true
+        }
+      ]
     }
   }
 }
