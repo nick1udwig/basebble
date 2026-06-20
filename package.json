@@ -11,7 +11,8 @@
   "private": true,
   "scripts": {
     "test": "bash scripts/test-game-logic.sh",
-    "build:watch": "pebble build"
+    "build:watch": "pebble build",
+    "deploy:phone": "bash scripts/build-and-install-phone.sh"
   },
   "pebble": {
     "displayName": "Basebble",
