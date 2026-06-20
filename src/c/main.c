@@ -10,11 +10,15 @@
 
 #define BB_MAX_GAMES 24
 #define BB_STATUS_LENGTH 48
-#define BB_FINISHED_TEXT_LENGTH 1400
 #define BB_UNDO_LIMIT 20
 #define BB_MENU_ROW_HEIGHT 44
+#define BB_ACTION_ROW_HEIGHT 36
 #define BB_TOUCH_TAP_MAX_PX 15
 #define BB_TOUCH_SWIPE_MIN_PX 40
+#define BB_ACTION_ROW_INDENT 24
+#define BB_REVEAL_ANIMATION_INTERVAL_MS 32
+#define BB_REVEAL_SHOW_FRAME_COUNT 8
+#define BB_REVEAL_DISMISS_FRAME_COUNT 6
 
 #define BB_PERSIST_VERSION 1
 #define BB_KEY_VERSION 1
@@ -64,6 +68,7 @@ static Window *s_setup_window;
 static Window *s_game_window;
 static Window *s_finished_window;
 static Window *s_confirm_window;
+static AppTimer *s_reveal_animation_timer;
 
 static MenuLayer *s_main_menu_layer;
 static TextLayer *s_main_status_layer;
@@ -71,7 +76,7 @@ static MenuLayer *s_setup_menu_layer;
 static MenuLayer *s_confirm_menu_layer;
 static Layer *s_game_layer;
 static ScrollLayer *s_finished_scroll_layer;
-static TextLayer *s_finished_text_layer;
+static Layer *s_finished_table_layer;
 
 #if defined(PBL_MICROPHONE)
 static DictationSession *s_dictation_session;
@@ -81,10 +86,10 @@ static BasebbleGame s_games[BB_MAX_GAMES];
 static BasebbleGame s_undo_stack[BB_UNDO_LIMIT];
 static char s_setup_name[BB_NAME_LENGTH];
 static char s_status[BB_STATUS_LENGTH] = "Ready";
-static char s_finished_text[BB_FINISHED_TEXT_LENGTH];
 static uint32_t s_next_game_id = 1;
 static uint32_t s_selected_game_id;
 static uint32_t s_revealed_game_id;
+static uint32_t s_reveal_animation_game_id;
 static uint32_t s_dictation_game_id;
 static uint32_t s_undo_game_id;
 static size_t s_game_count;
@@ -95,6 +100,8 @@ static BasebbleSide s_setup_side = BB_SIDE_HOME;
 static bool s_touch_subscribed;
 static bool s_touch_down;
 static bool s_touch_dragged;
+static bool s_reveal_animation_dismissing;
+static int s_reveal_animation_step;
 static int s_touch_down_x;
 static int s_touch_down_y;
 static int s_touch_last_y;
@@ -108,6 +115,10 @@ static void prv_open_finished_game(uint32_t game_id);
 static void prv_open_confirm(BasebbleConfirmAction action, uint32_t game_id);
 static void prv_start_dictation(BasebbleDictationTarget target, uint32_t game_id);
 static void prv_touch_handler(const TouchEvent *event, void *context);
+static uint16_t prv_main_num_rows(MenuLayer *menu_layer, uint16_t section_index, void *context);
+static void prv_stop_reveal_animation(void);
+static void prv_reveal_game_actions(uint32_t game_id);
+static void prv_dismiss_game_actions(void);
 
 static void prv_copy_string(char *dest, size_t dest_size, const char *src) {
   if (!dest || dest_size == 0) {
@@ -164,20 +175,6 @@ static void prv_clean_name(char *dest, size_t dest_size, const char *src) {
   dest[write_index] = '\0';
 }
 
-static void prv_append_string(char *dest, size_t dest_size, const char *src) {
-  size_t used;
-
-  if (!dest || dest_size == 0 || !src) {
-    return;
-  }
-  used = strlen(dest);
-  if (used >= dest_size - 1) {
-    return;
-  }
-
-  snprintf(dest + used, dest_size - used, "%s", src);
-}
-
 static void prv_send_phone_message(const char *type, const char *payload) {
   DictionaryIterator *iter;
   AppMessageResult result = app_message_outbox_begin(&iter);
@@ -191,6 +188,23 @@ static void prv_send_phone_message(const char *type, const char *payload) {
 
 static int prv_iabs(int value) {
   return value < 0 ? -value : value;
+}
+
+static bool prv_main_row_is_action(BasebbleMainRowType type) {
+  return type == BB_ROW_ACTION_NAME || type == BB_ROW_ACTION_ARCHIVE || type == BB_ROW_ACTION_DELETE;
+}
+
+static int prv_action_row_position(BasebbleMainRowType type) {
+  switch (type) {
+    case BB_ROW_ACTION_NAME:
+      return 0;
+    case BB_ROW_ACTION_ARCHIVE:
+      return 1;
+    case BB_ROW_ACTION_DELETE:
+      return 2;
+    default:
+      return 0;
+  }
 }
 
 static int prv_find_game_index(uint32_t game_id) {
@@ -400,6 +414,20 @@ static bool prv_main_row_for_index(int row, BasebbleMainRow *out) {
   return false;
 }
 
+static int prv_main_row_index_for_game(uint32_t game_id) {
+  int row;
+  int row_count = prv_main_num_rows(s_main_menu_layer, 0, NULL);
+
+  for (row = 0; row < row_count; row += 1) {
+    BasebbleMainRow main_row;
+    if (prv_main_row_for_index(row, &main_row) && main_row.type == BB_ROW_GAME &&
+        main_row.game_index >= 0 && s_games[main_row.game_index].id == game_id) {
+      return row;
+    }
+  }
+  return -1;
+}
+
 static uint16_t prv_main_num_rows(MenuLayer *menu_layer, uint16_t section_index, void *context) {
   uint16_t rows = 1;
   int pass;
@@ -447,9 +475,15 @@ static int16_t prv_zero_header(MenuLayer *menu_layer, uint16_t section_index, vo
 }
 
 static int16_t prv_menu_cell_height(MenuLayer *menu_layer, MenuIndex *cell_index, void *context) {
-  (void)menu_layer;
-  (void)cell_index;
   (void)context;
+
+  if (menu_layer == s_main_menu_layer && cell_index) {
+    BasebbleMainRow row;
+    if (prv_main_row_for_index(cell_index->row, &row) && prv_main_row_is_action(row.type)) {
+      return BB_ACTION_ROW_HEIGHT;
+    }
+  }
+
   return BB_MENU_ROW_HEIGHT;
 }
 
@@ -462,6 +496,76 @@ static void prv_main_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex 
   (void)context;
 
   if (!prv_main_row_for_index(cell_index->row, &row)) {
+    return;
+  }
+
+  if (prv_main_row_is_action(row.type)) {
+    GRect bounds = layer_get_bounds(cell_layer);
+    MenuIndex selected_index = menu_layer_get_selected_index(s_main_menu_layer);
+    bool selected = selected_index.section == cell_index->section && selected_index.row == cell_index->row;
+    int action_offset = 0;
+    int action_position = prv_action_row_position(row.type);
+    int text_x;
+    int rail_x;
+    const char *action_title = "";
+    const char *action_subtitle = "";
+    GColor foreground = selected ? GColorWhite : GColorBlack;
+    GColor background = selected ? GColorBlack : GColorWhite;
+
+    if (s_reveal_animation_game_id == s_games[row.game_index].id) {
+      static const int show_offsets[BB_REVEAL_SHOW_FRAME_COUNT] = {96, 42, 13, -8, 5, -3, 1, 0};
+      static const int dismiss_offsets[BB_REVEAL_DISMISS_FRAME_COUNT] = {0, 8, 22, 48, 82, 128};
+      if (s_reveal_animation_dismissing) {
+        action_offset = dismiss_offsets[s_reveal_animation_step < BB_REVEAL_DISMISS_FRAME_COUNT ?
+                                        s_reveal_animation_step : BB_REVEAL_DISMISS_FRAME_COUNT - 1];
+      } else {
+        int frame = s_reveal_animation_step - action_position;
+        if (frame < 0) {
+          action_offset = show_offsets[0];
+        } else if (frame >= BB_REVEAL_SHOW_FRAME_COUNT) {
+          action_offset = 0;
+        } else {
+          action_offset = show_offsets[frame];
+        }
+      }
+    }
+
+    text_x = BB_ACTION_ROW_INDENT + action_offset;
+    rail_x = text_x - 9;
+
+    switch (row.type) {
+      case BB_ROW_ACTION_NAME:
+        action_title = "Name";
+        action_subtitle = "Dictate game name";
+        break;
+      case BB_ROW_ACTION_ARCHIVE:
+        game = &s_games[row.game_index];
+        action_title = game->archived ? "Unarchive" : "Archive";
+        action_subtitle = game->archived ? "Return to main list" : "Move to bottom";
+        break;
+      case BB_ROW_ACTION_DELETE:
+        action_title = "Delete";
+        action_subtitle = "Confirmation required";
+        break;
+      default:
+        break;
+    }
+
+    graphics_context_set_fill_color(ctx, background);
+    graphics_fill_rect(ctx, bounds, 0, GCornerNone);
+    graphics_context_set_stroke_color(ctx, foreground);
+    graphics_context_set_text_color(ctx, foreground);
+
+    graphics_draw_line(ctx, GPoint(0, 0), GPoint(bounds.size.w, 0));
+    if (rail_x >= 0 && rail_x < bounds.size.w) {
+      graphics_draw_line(ctx, GPoint(rail_x, 5), GPoint(rail_x, bounds.size.h - 5));
+    }
+    graphics_draw_text(ctx, action_title, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
+                       GRect(text_x, 0, bounds.size.w - text_x - 2, 20),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+    graphics_draw_text(ctx, action_subtitle, fonts_get_system_font(FONT_KEY_GOTHIC_14),
+                       GRect(text_x, 19, bounds.size.w - text_x - 2, 16),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
     return;
   }
 
@@ -482,16 +586,75 @@ static void prv_main_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex 
       menu_cell_basic_draw(ctx, cell_layer, title, subtitle, NULL);
       break;
     case BB_ROW_ACTION_NAME:
-      menu_cell_basic_draw(ctx, cell_layer, "Name with voice", "Dictate game name", NULL);
-      break;
     case BB_ROW_ACTION_ARCHIVE:
-      game = &s_games[row.game_index];
-      menu_cell_basic_draw(ctx, cell_layer, game->archived ? "Unarchive" : "Archive", game->archived ? "Return to main list" : "Move to bottom", NULL);
-      break;
     case BB_ROW_ACTION_DELETE:
-      menu_cell_basic_draw(ctx, cell_layer, "Delete", "Confirmation required", NULL);
       break;
   }
+}
+
+static void prv_reveal_animation_callback(void *context) {
+  int frame_count = s_reveal_animation_dismissing ? BB_REVEAL_DISMISS_FRAME_COUNT : BB_REVEAL_SHOW_FRAME_COUNT + 2;
+
+  (void)context;
+  s_reveal_animation_timer = NULL;
+  s_reveal_animation_step += 1;
+
+  if (s_reveal_animation_step >= frame_count) {
+    if (s_reveal_animation_dismissing) {
+      s_revealed_game_id = 0;
+    }
+    s_reveal_animation_game_id = 0;
+    s_reveal_animation_dismissing = false;
+    s_reveal_animation_step = 0;
+    prv_reload_main_menu();
+    return;
+  }
+
+  prv_reload_main_menu();
+  s_reveal_animation_timer = app_timer_register(BB_REVEAL_ANIMATION_INTERVAL_MS, prv_reveal_animation_callback, NULL);
+}
+
+static void prv_stop_reveal_animation(void) {
+  if (s_reveal_animation_timer) {
+    app_timer_cancel(s_reveal_animation_timer);
+    s_reveal_animation_timer = NULL;
+  }
+  s_reveal_animation_game_id = 0;
+  s_reveal_animation_dismissing = false;
+  s_reveal_animation_step = 0;
+}
+
+static void prv_reveal_game_actions(uint32_t game_id) {
+  int game_row;
+
+  if (!game_id) {
+    return;
+  }
+
+  prv_stop_reveal_animation();
+  s_revealed_game_id = game_id;
+  s_reveal_animation_game_id = game_id;
+  s_reveal_animation_dismissing = false;
+  s_reveal_animation_step = 0;
+  prv_reload_main_menu();
+  game_row = prv_main_row_index_for_game(game_id);
+  if (s_main_menu_layer && game_row >= 0) {
+    menu_layer_set_selected_index(s_main_menu_layer, MenuIndex(0, (uint16_t)(game_row + 1)), MenuRowAlignCenter, true);
+  }
+  s_reveal_animation_timer = app_timer_register(BB_REVEAL_ANIMATION_INTERVAL_MS, prv_reveal_animation_callback, NULL);
+}
+
+static void prv_dismiss_game_actions(void) {
+  if (!s_revealed_game_id) {
+    return;
+  }
+
+  prv_stop_reveal_animation();
+  s_reveal_animation_game_id = s_revealed_game_id;
+  s_reveal_animation_dismissing = true;
+  s_reveal_animation_step = 0;
+  prv_reload_main_menu();
+  s_reveal_animation_timer = app_timer_register(BB_REVEAL_ANIMATION_INTERVAL_MS, prv_reveal_animation_callback, NULL);
 }
 
 static void prv_reset_undo_for_game(uint32_t game_id) {
@@ -621,6 +784,7 @@ static void prv_delete_game(uint32_t game_id) {
   }
   s_game_count -= 1;
   if (s_revealed_game_id == game_id) {
+    prv_stop_reveal_animation();
     s_revealed_game_id = 0;
   }
   if (s_selected_game_id == game_id) {
@@ -640,6 +804,7 @@ static void prv_toggle_archive_for_index(int game_index) {
     return;
   }
   s_games[game_index].archived = s_games[game_index].archived ? 0 : 1;
+  prv_stop_reveal_animation();
   s_revealed_game_id = 0;
   prv_save_games();
   prv_set_status(s_games[game_index].archived ? "Archived" : "Unarchived");
@@ -661,6 +826,7 @@ static void prv_create_game(BasebbleSide side) {
 
   s_games[s_game_count++] = game;
   s_selected_game_id = game.id;
+  prv_stop_reveal_animation();
   s_revealed_game_id = 0;
   prv_reset_undo_for_game(game.id);
   prv_save_games();
@@ -693,6 +859,7 @@ static void prv_main_select_click(MenuLayer *menu_layer, MenuIndex *cell_index, 
       break;
     case BB_ROW_GAME:
       game = &s_games[row.game_index];
+      prv_stop_reveal_animation();
       s_revealed_game_id = 0;
       if (game->status == BB_GAME_FINISHED) {
         prv_open_finished_game(game->id);
@@ -726,8 +893,7 @@ static void prv_main_select_long_click(MenuLayer *menu_layer, MenuIndex *cell_in
   if (row.type == BB_ROW_NEW_GAME) {
     prv_open_setup();
   } else if (row.type == BB_ROW_GAME) {
-    s_revealed_game_id = s_games[row.game_index].id;
-    prv_reload_main_menu();
+    prv_reveal_game_actions(s_games[row.game_index].id);
   }
 }
 
@@ -802,23 +968,17 @@ static void prv_reload_game_layer(void) {
 }
 
 static GRect prv_game_button_rect(BasebbleGameButton button, GRect bounds) {
-  int gap = 4;
-  int top_y = bounds.size.h - 72;
-  int bottom_y = bounds.size.h - 36;
-  int top_w = (bounds.size.w - (gap * 4)) / 3;
-  int bottom_w = (bounds.size.w - (gap * 3)) / 2;
-
   switch (button) {
     case BB_GAME_BUTTON_MINUS:
-      return GRect(gap, top_y, top_w, 28);
+      return GRect(bounds.size.w - 40, bounds.size.h - 58, 36, 30);
     case BB_GAME_BUTTON_NEXT:
-      return GRect(gap * 2 + top_w, top_y, top_w, 28);
+      return GRect(bounds.size.w - 56, (bounds.size.h - 30) / 2, 52, 30);
     case BB_GAME_BUTTON_PLUS:
-      return GRect(gap * 3 + top_w * 2, top_y, top_w, 28);
+      return GRect(bounds.size.w - 40, 26, 36, 30);
     case BB_GAME_BUTTON_UNDO:
-      return GRect(gap, bottom_y, bottom_w, 30);
+      return GRect(4, 8, 50, 28);
     case BB_GAME_BUTTON_END:
-      return GRect(gap * 2 + bottom_w, bottom_y, bottom_w, 30);
+      return GRect(4, bounds.size.h - 36, 50, 30);
   }
   return GRectZero;
 }
@@ -841,9 +1001,10 @@ static void prv_game_layer_update(Layer *layer, GContext *ctx) {
   char current_team[16];
   int away_total;
   int home_total;
-  GFont title_font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
+  GFont title_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
   GFont score_font = fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
   GFont body_font = fonts_get_system_font(FONT_KEY_GOTHIC_18);
+  GRect center = GRect(42, 46, bounds.size.w - 84, 116);
 
   graphics_context_set_fill_color(ctx, GColorWhite);
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
@@ -855,22 +1016,25 @@ static void prv_game_layer_update(Layer *layer, GContext *ctx) {
   }
 
   prv_format_game_title(game, title, sizeof(title));
-  graphics_draw_text(ctx, title, title_font, GRect(4, 2, bounds.size.w - 8, 24),
+  graphics_draw_text(ctx, title, title_font, GRect(center.origin.x, center.origin.y, center.size.w, 20),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
   snprintf(line, sizeof(line), "%s %d", game->half == BB_HALF_TOP ? "Top" : "Bottom", game->inning);
-  graphics_draw_text(ctx, line, body_font, GRect(4, 28, bounds.size.w - 8, 24),
+  graphics_draw_text(ctx, line, body_font, GRect(center.origin.x, center.origin.y + 24, center.size.w, 24),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
   away_total = prv_game_total(game->away);
   home_total = prv_game_total(game->home);
   snprintf(line, sizeof(line), "A %d   H %d", away_total, home_total);
-  graphics_draw_text(ctx, line, score_font, GRect(4, 50, bounds.size.w - 8, 36),
+  graphics_draw_text(ctx, line, score_font, GRect(center.origin.x, center.origin.y + 48, center.size.w, 34),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
   prv_copy_string(current_team, sizeof(current_team), game->half == BB_HALF_TOP ? "Away" : "Home");
-  snprintf(line, sizeof(line), "Scoring: %s  You: %s", current_team, game->side == BB_SIDE_HOME ? "Home" : "Away");
-  graphics_draw_text(ctx, line, fonts_get_system_font(FONT_KEY_GOTHIC_14), GRect(4, 83, bounds.size.w - 8, 18),
+  snprintf(line, sizeof(line), "Scoring %s", current_team);
+  graphics_draw_text(ctx, line, fonts_get_system_font(FONT_KEY_GOTHIC_14), GRect(center.origin.x, center.origin.y + 84, center.size.w, 18),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  snprintf(line, sizeof(line), "You: %s", game->side == BB_SIDE_HOME ? "Home" : "Away");
+  graphics_draw_text(ctx, line, fonts_get_system_font(FONT_KEY_GOTHIC_14), GRect(center.origin.x, center.origin.y + 100, center.size.w, 18),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
   prv_draw_button(ctx, prv_game_button_rect(BB_GAME_BUTTON_MINUS, bounds), "-");
@@ -933,18 +1097,46 @@ static void prv_game_window_unload(Window *window) {
   s_game_layer = NULL;
 }
 
-static void prv_build_finished_text(const BasebbleGame *game) {
+static int prv_finished_content_height(const BasebbleGame *game, int viewport_height) {
+  int last_inning = prv_last_inning_for_game(game);
+  int content_height = 70 + ((last_inning + 1) * 18) + 8;
+  return content_height < viewport_height ? viewport_height : content_height;
+}
+
+static void prv_draw_table_cell(GContext *ctx, GRect rect, GFont font, const char *text, GTextAlignment alignment) {
+  rect.origin.y -= 1;
+  graphics_draw_text(ctx, text, font, rect, GTextOverflowModeTrailingEllipsis, alignment, NULL);
+}
+
+static void prv_finished_table_update(Layer *layer, GContext *ctx) {
+  GRect bounds = layer_get_bounds(layer);
+  int game_index = prv_find_game_index(s_selected_game_id);
+  BasebbleGame *game = game_index >= 0 ? &s_games[game_index] : NULL;
   char title[BB_NAME_LENGTH + 16];
   char created[40];
-  char line[96];
+  char value[16];
   int away_total;
   int home_total;
   int last_inning;
-  int index;
+  int table_x = 4;
+  int table_y = 66;
+  int table_w = bounds.size.w - 8;
+  int row_h = 18;
+  int inning_w = 62;
+  int score_w = (table_w - inning_w) / 2;
+  int home_x = table_x + inning_w + score_w;
+  int row;
+  GFont title_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
+  GFont small_font = fonts_get_system_font(FONT_KEY_GOTHIC_14);
+  GFont header_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
 
-  s_finished_text[0] = '\0';
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_fill_rect(ctx, bounds, 0, GCornerNone);
+  graphics_context_set_text_color(ctx, GColorBlack);
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+
   if (!game) {
-    prv_copy_string(s_finished_text, sizeof(s_finished_text), "Game not found");
+    graphics_draw_text(ctx, "Game not found", small_font, bounds, GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
     return;
   }
 
@@ -954,44 +1146,36 @@ static void prv_build_finished_text(const BasebbleGame *game) {
   home_total = prv_game_total(game->home);
   last_inning = prv_last_inning_for_game(game);
 
-  prv_append_string(s_finished_text, sizeof(s_finished_text), title);
-  prv_append_string(s_finished_text, sizeof(s_finished_text), "\n");
-  prv_append_string(s_finished_text, sizeof(s_finished_text), created);
-  prv_append_string(s_finished_text, sizeof(s_finished_text), "\n");
-  snprintf(line, sizeof(line), "Final  Away %d  Home %d\n", away_total, home_total);
-  prv_append_string(s_finished_text, sizeof(s_finished_text), line);
-  snprintf(line, sizeof(line), "You scored: %s\n\n", game->side == BB_SIDE_HOME ? "Home" : "Away");
-  prv_append_string(s_finished_text, sizeof(s_finished_text), line);
-  prv_append_string(s_finished_text, sizeof(s_finished_text), "By inning\n");
-  for (index = 0; index < last_inning; index += 1) {
-    snprintf(line, sizeof(line), "%2d   Away %d   Home %d\n", index + 1, game->away[index], game->home[index]);
-    prv_append_string(s_finished_text, sizeof(s_finished_text), line);
-  }
-}
+  graphics_draw_text(ctx, title, title_font, GRect(4, 2, bounds.size.w - 8, 18),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  graphics_draw_text(ctx, created, small_font, GRect(4, 20, bounds.size.w - 8, 18),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  snprintf(value, sizeof(value), "Final A%d H%d", away_total, home_total);
+  graphics_draw_text(ctx, value, header_font, GRect(4, 38, bounds.size.w - 8, 18),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
-static void prv_update_finished_scroll(void) {
-  Layer *scroll_layer;
-  GRect bounds;
-  GRect text_frame;
-  GSize text_size;
-  int height;
+  graphics_draw_rect(ctx, GRect(table_x, table_y, table_w, (last_inning + 1) * row_h));
+  graphics_draw_line(ctx, GPoint(table_x + inning_w, table_y), GPoint(table_x + inning_w, table_y + (last_inning + 1) * row_h));
+  graphics_draw_line(ctx, GPoint(home_x, table_y), GPoint(home_x, table_y + (last_inning + 1) * row_h));
 
-  if (!s_finished_scroll_layer || !s_finished_text_layer) {
-    return;
+  for (row = 1; row <= last_inning + 1; row += 1) {
+    int y = table_y + (row * row_h);
+    graphics_draw_line(ctx, GPoint(table_x, y), GPoint(table_x + table_w, y));
   }
 
-  scroll_layer = scroll_layer_get_layer(s_finished_scroll_layer);
-  bounds = layer_get_bounds(scroll_layer);
-  text_frame = GRect(4, 4, bounds.size.w - 8, 2000);
-  layer_set_frame(text_layer_get_layer(s_finished_text_layer), text_frame);
-  text_size = text_layer_get_content_size(s_finished_text_layer);
-  height = text_size.h + 8;
-  if (height < bounds.size.h) {
-    height = bounds.size.h;
+  prv_draw_table_cell(ctx, GRect(table_x, table_y, inning_w, row_h), header_font, "Inning", GTextAlignmentCenter);
+  prv_draw_table_cell(ctx, GRect(table_x + inning_w, table_y, score_w, row_h), header_font, "Away", GTextAlignmentCenter);
+  prv_draw_table_cell(ctx, GRect(home_x, table_y, table_w - inning_w - score_w, row_h), header_font, "Home", GTextAlignmentCenter);
+
+  for (row = 0; row < last_inning; row += 1) {
+    int y = table_y + ((row + 1) * row_h);
+    snprintf(value, sizeof(value), "%d", row + 1);
+    prv_draw_table_cell(ctx, GRect(table_x, y, inning_w, row_h), small_font, value, GTextAlignmentCenter);
+    snprintf(value, sizeof(value), "%d", game->away[row]);
+    prv_draw_table_cell(ctx, GRect(table_x + inning_w, y, score_w, row_h), small_font, value, GTextAlignmentCenter);
+    snprintf(value, sizeof(value), "%d", game->home[row]);
+    prv_draw_table_cell(ctx, GRect(home_x, y, table_w - inning_w - score_w, row_h), small_font, value, GTextAlignmentCenter);
   }
-  text_frame.size.h = height;
-  layer_set_frame(text_layer_get_layer(s_finished_text_layer), text_frame);
-  scroll_layer_set_content_size(s_finished_scroll_layer, GSize(bounds.size.w, height));
 }
 
 static void prv_scroll_finished_by(int dy) {
@@ -1054,6 +1238,8 @@ static void prv_finished_window_load(Window *window) {
   Layer *root = window_get_root_layer(window);
   GRect bounds = layer_get_bounds(root);
   int game_index = prv_find_game_index(s_selected_game_id);
+  BasebbleGame *game = game_index >= 0 ? &s_games[game_index] : NULL;
+  int content_height = prv_finished_content_height(game, bounds.size.h);
 
   s_finished_scroll_layer = scroll_layer_create(bounds);
   scroll_layer_set_shadow_hidden(s_finished_scroll_layer, true);
@@ -1062,23 +1248,18 @@ static void prv_finished_window_load(Window *window) {
   });
   scroll_layer_set_click_config_onto_window(s_finished_scroll_layer, window);
   layer_add_child(root, scroll_layer_get_layer(s_finished_scroll_layer));
+  scroll_layer_set_content_size(s_finished_scroll_layer, GSize(bounds.size.w, content_height));
 
-  s_finished_text_layer = text_layer_create(GRect(4, 4, bounds.size.w - 8, bounds.size.h));
-  text_layer_set_background_color(s_finished_text_layer, GColorClear);
-  text_layer_set_font(s_finished_text_layer, fonts_get_system_font(FONT_KEY_GOTHIC_14));
-  text_layer_set_overflow_mode(s_finished_text_layer, GTextOverflowModeWordWrap);
-  scroll_layer_add_child(s_finished_scroll_layer, text_layer_get_layer(s_finished_text_layer));
-
-  prv_build_finished_text(game_index >= 0 ? &s_games[game_index] : NULL);
-  text_layer_set_text(s_finished_text_layer, s_finished_text);
-  prv_update_finished_scroll();
+  s_finished_table_layer = layer_create(GRect(0, 0, bounds.size.w, content_height));
+  layer_set_update_proc(s_finished_table_layer, prv_finished_table_update);
+  scroll_layer_add_child(s_finished_scroll_layer, s_finished_table_layer);
 }
 
 static void prv_finished_window_unload(Window *window) {
   (void)window;
-  text_layer_destroy(s_finished_text_layer);
+  layer_destroy(s_finished_table_layer);
   scroll_layer_destroy(s_finished_scroll_layer);
-  s_finished_text_layer = NULL;
+  s_finished_table_layer = NULL;
   s_finished_scroll_layer = NULL;
 }
 
@@ -1369,10 +1550,27 @@ static bool prv_menu_index_from_touch(MenuLayer *menu_layer, int x, int y, MenuI
     return false;
   }
 
-  row = content_y / BB_MENU_ROW_HEIGHT;
   row_count = menu_layer == s_main_menu_layer ? prv_main_num_rows(menu_layer, 0, NULL) :
               menu_layer == s_setup_menu_layer ? prv_setup_num_rows(menu_layer, 0, NULL) :
               prv_confirm_num_rows(menu_layer, 0, NULL);
+
+  if (menu_layer == s_main_menu_layer) {
+    int top = 0;
+    uint16_t candidate_row;
+    for (candidate_row = 0; candidate_row < row_count; candidate_row += 1) {
+      MenuIndex candidate = MenuIndex(0, candidate_row);
+      int height = prv_menu_cell_height(menu_layer, &candidate, NULL);
+      if (content_y < top + height) {
+        index->section = 0;
+        index->row = candidate_row;
+        return true;
+      }
+      top += height;
+    }
+    return false;
+  }
+
+  row = content_y / BB_MENU_ROW_HEIGHT;
   if (row < 0 || row >= row_count) {
     return false;
   }
@@ -1410,9 +1608,7 @@ static void prv_handle_main_swipe_left(int x, int y) {
     return;
   }
 
-  s_revealed_game_id = s_games[row.game_index].id;
-  prv_reload_main_menu();
-  menu_layer_set_selected_index(s_main_menu_layer, index, MenuRowAlignCenter, false);
+  prv_reveal_game_actions(s_games[row.game_index].id);
 }
 
 static void prv_handle_game_tap(int x, int y) {
@@ -1541,8 +1737,7 @@ static void prv_touch_handler(const TouchEvent *event, void *context) {
         if (prv_iabs(dx) > BB_TOUCH_SWIPE_MIN_PX && prv_iabs(dx) > prv_iabs(dy) && dx < 0) {
           prv_handle_main_swipe_left(s_touch_down_x, s_touch_down_y);
         } else if (prv_iabs(dx) > BB_TOUCH_SWIPE_MIN_PX && prv_iabs(dx) > prv_iabs(dy) && dx > 0) {
-          s_revealed_game_id = 0;
-          prv_reload_main_menu();
+          prv_dismiss_game_actions();
         } else if (prv_iabs(dy) > BB_TOUCH_SWIPE_MIN_PX && prv_iabs(dy) > prv_iabs(dx)) {
           menu_layer_set_selected_next(s_main_menu_layer, dy > 0, MenuRowAlignCenter, true);
         } else if (!s_touch_dragged) {
@@ -1599,6 +1794,7 @@ static void prv_init(void) {
 
 static void prv_deinit(void) {
   prv_unsubscribe_touch();
+  prv_stop_reveal_animation();
 
 #if defined(PBL_MICROPHONE)
   if (s_dictation_session) {
