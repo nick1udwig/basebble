@@ -1,0 +1,36 @@
+{
+  "name": "basebble",
+  "author": "Nick",
+  "version": "0.1.0",
+  "description": "A touch-first baseball scorekeeping watch app for Repebble core devices.",
+  "keywords": [
+    "pebble-app",
+    "baseball",
+    "scorekeeper"
+  ],
+  "private": true,
+  "scripts": {
+    "test": "bash scripts/test-game-logic.sh",
+    "build:watch": "pebble build"
+  },
+  "pebble": {
+    "displayName": "Basebble",
+    "uuid": "6f829d8a-6d41-4a57-9a5c-9e2f1a9fb2b7",
+    "sdkVersion": "3",
+    "enableMultiJS": true,
+    "targetPlatforms": [
+      "emery",
+      "gabbro"
+    ],
+    "watchapp": {
+      "watchface": false
+    },
+    "messageKeys": {
+      "MessageType": 0,
+      "Payload": 1
+    },
+    "resources": {
+      "media": []
+    }
+  }
+}
