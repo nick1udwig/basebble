@@ -967,7 +967,30 @@ static void prv_reload_game_layer(void) {
   }
 }
 
+static bool prv_use_round_layout(void) {
+#if defined(PBL_ROUND)
+  return true;
+#else
+  return false;
+#endif
+}
+
 static GRect prv_game_button_rect(BasebbleGameButton button, GRect bounds) {
+  if (prv_use_round_layout()) {
+    switch (button) {
+      case BB_GAME_BUTTON_MINUS:
+        return GRect(bounds.size.w - 62, bounds.size.h - 88, 36, 30);
+      case BB_GAME_BUTTON_NEXT:
+        return GRect(bounds.size.w - 70, (bounds.size.h - 30) / 2, 62, 30);
+      case BB_GAME_BUTTON_PLUS:
+        return GRect(bounds.size.w - 62, 54, 36, 30);
+      case BB_GAME_BUTTON_UNDO:
+        return GRect(28, 54, 48, 28);
+      case BB_GAME_BUTTON_END:
+        return GRect(28, bounds.size.h - 86, 48, 30);
+    }
+  }
+
   switch (button) {
     case BB_GAME_BUTTON_MINUS:
       return GRect(bounds.size.w - 40, bounds.size.h - 58, 36, 30);
@@ -1004,7 +1027,8 @@ static void prv_game_layer_update(Layer *layer, GContext *ctx) {
   GFont title_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
   GFont score_font = fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
   GFont body_font = fonts_get_system_font(FONT_KEY_GOTHIC_18);
-  GRect center = GRect(42, 46, bounds.size.w - 84, 116);
+  GRect center = prv_use_round_layout() ? GRect(76, 56, bounds.size.w - 152, 116) :
+                                          GRect(42, 46, bounds.size.w - 84, 116);
 
   graphics_context_set_fill_color(ctx, GColorWhite);
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
@@ -1099,7 +1123,8 @@ static void prv_game_window_unload(Window *window) {
 
 static int prv_finished_content_height(const BasebbleGame *game, int viewport_height) {
   int last_inning = prv_last_inning_for_game(game);
-  int content_height = 70 + ((last_inning + 1) * 18) + 8;
+  int table_y = prv_use_round_layout() ? 82 : 66;
+  int content_height = table_y + ((last_inning + 1) * 18) + 8;
   return content_height < viewport_height ? viewport_height : content_height;
 }
 
@@ -1118,9 +1143,12 @@ static void prv_finished_table_update(Layer *layer, GContext *ctx) {
   int away_total;
   int home_total;
   int last_inning;
-  int table_x = 4;
-  int table_y = 66;
-  int table_w = bounds.size.w - 8;
+  int title_y = prv_use_round_layout() ? 20 : 2;
+  int created_y = title_y + 18;
+  int final_y = created_y + 18;
+  int table_x = prv_use_round_layout() ? 12 : 4;
+  int table_y = prv_use_round_layout() ? 82 : 66;
+  int table_w = bounds.size.w - (table_x * 2);
   int row_h = 18;
   int inning_w = 62;
   int score_w = (table_w - inning_w) / 2;
@@ -1146,12 +1174,12 @@ static void prv_finished_table_update(Layer *layer, GContext *ctx) {
   home_total = prv_game_total(game->home);
   last_inning = prv_last_inning_for_game(game);
 
-  graphics_draw_text(ctx, title, title_font, GRect(4, 2, bounds.size.w - 8, 18),
+  graphics_draw_text(ctx, title, title_font, GRect(table_x, title_y, table_w, 18),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-  graphics_draw_text(ctx, created, small_font, GRect(4, 20, bounds.size.w - 8, 18),
+  graphics_draw_text(ctx, created, small_font, GRect(table_x, created_y, table_w, 18),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
   snprintf(value, sizeof(value), "Final A%d H%d", away_total, home_total);
-  graphics_draw_text(ctx, value, header_font, GRect(4, 38, bounds.size.w - 8, 18),
+  graphics_draw_text(ctx, value, header_font, GRect(table_x, final_y, table_w, 18),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
   graphics_draw_rect(ctx, GRect(table_x, table_y, table_w, (last_inning + 1) * row_h));

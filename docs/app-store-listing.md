@@ -10,6 +10,12 @@
 - Source: `https://github.com/nick1udwig/basebble`
 - Target Platforms: `emery`, `gabbro`
 
+## Privacy
+
+Basebble stores games locally on the watch. It does not use accounts, server sync, analytics, or network transfer for saved game data. Optional dictation uses the Pebble/Rebble voice path only when naming a game.
+
+See [`docs/privacy.md`](./privacy.md) for the full note.
+
 ## App Icon
 
 Use [`assets/basebble-icon.png`](../assets/basebble-icon.png) for the store icon submission.
@@ -22,24 +28,38 @@ The icon is rendered from the PebbleOS Baseball game artwork in the Rebble icono
 
 Basebble is a touch-first baseball scorekeeper for Repebble core watches. Start a game as home or away, track runs by half-inning, undo mistakes, end the game with confirmation, and review final inning-by-inning scores later.
 
-## Example Screens
+## Emery Screens
 
-1. Saved games
+1. New game setup
 
-![Saved games](./screenshots/emery/saved-games.png)
+![Emery new game setup](./screenshots/emery/setup.png)
 
-2. New game setup
+2. Active game scoring
 
-![New game setup](./screenshots/emery/setup.png)
+![Emery active game scoring](./screenshots/emery/active-scored.png)
 
-3. Active game scoring
+3. Saved game actions
 
-![Active game scoring](./screenshots/emery/active-scored.png)
+![Emery saved game actions](./screenshots/emery/action-reveal.png)
 
-4. End-game confirmation
+4. Finished game summary
 
-![End-game confirmation](./screenshots/emery/end-confirm.png)
+![Emery finished game summary](./screenshots/emery/finished.png)
 
-5. Finished game summary
+## Gabbro Screens
 
-![Finished game summary](./screenshots/emery/finished.png)
+1. New game setup
+
+![Gabbro new game setup](./screenshots/gabbro/setup.png)
+
+2. Active game scoring
+
+![Gabbro active game scoring](./screenshots/gabbro/active-scored.png)
+
+3. Saved game actions
+
+![Gabbro saved game actions](./screenshots/gabbro/action-reveal.png)
+
+4. Finished game summary
+
+![Gabbro finished game summary](./screenshots/gabbro/finished.png)

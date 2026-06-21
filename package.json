@@ -1,8 +1,8 @@
 {
   "name": "basebble",
-  "author": "Nick",
+  "author": "nick1udwig",
   "version": "0.1.0",
-  "description": "A touch-first baseball scorekeeper for tracking inning-by-inning games on Repebble core watches.",
+  "description": "A simple baseball game score tracker for Pebble",
   "keywords": [
     "pebble-app",
     "baseball",

@@ -39,12 +39,15 @@ npm run deploy:phone
 
 Use [`docs/app-store-listing.md`](./app-store-listing.md) for listing metadata, description text, icon path, and screenshots.
 
+## Privacy
+
+Use [`docs/privacy.md`](./privacy.md) if the store asks for a privacy note.
+
 ## Screenshots
 
-The current listing screenshots were captured from the `emery` emulator after exercising:
+The current listing screenshots were captured from the `emery` and `gabbro` emulators after exercising the top four publication states:
 
-- saved-games list
 - new-game setup
 - active-game scoring
-- end-game confirmation
+- saved-game action reveal
 - finished-game summary

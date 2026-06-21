@@ -32,3 +32,7 @@ Use `BASEBBLE_DRY_RUN=1 npm run deploy:phone` to check the deploy script without
 ## Publishing
 
 Publishing notes and listing copy are in [`docs/publishing.md`](docs/publishing.md) and [`docs/app-store-listing.md`](docs/app-store-listing.md).
+
+## Privacy
+
+Basebble stores game records locally on the watch and does not sync saved game data to a server. See [`docs/privacy.md`](docs/privacy.md).
